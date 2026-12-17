@@ -1,351 +1,99 @@
-# Claims Document Intelligence using Snowflake Cortex AI
+# Healthcare Claims Automation in Snowflake: document intelligence with Cortex AI_EXTRACT
 
-An end-to-end Snowflake Document Intelligence project that helps claims reviewers upload, process, validate, and review healthcare claim documents using Snowflake Cortex AI and Streamlit.
+**Automate health-insurance claim checks in Snowflake. Claim PDFs (claim form, prescription, discharge summary, hospital and pharmacy invoices, diagnostic report, payment receipt) are read with Cortex `AI_EXTRACT` and `AI_PARSE_DOCUMENT`, cross-checked by five validation procedures, and handed to a reviewer in a Streamlit workbench.** New uploads are processed automatically by a stage stream and a task.
 
-The solution allows claims reviewers to upload patient claim documents through a Streamlit application. Snowflake processes the uploaded documents, extracts key values using Cortex AI, stores patient claims, claim documents, document extractions, and validation results, and enables reviewers to view validation status, add comments, and approve or reject claims from the UI.
-
-![CProject Intro](docs/claims_project_image.png)
-
----
-## Source Dataset
-
-CSV dataset was downloaded using this link
-https://synthetichealth.github.io/synthea/
-
-Later converted the csv files to documents per patient using below github repo code.
-
-Github Link: https://github.com/deept-agl/Generate_Patient_Claims_pdf_via_csvfiles
+▶️ **Video walkthrough:** [Healthcare Claims Automation in Snowflake](https://youtu.be/rNZxE3inRpc)
 
 ---
 
-## Use Case
+## What this project does
 
-Healthcare claims teams often receive multiple documents for a single claim, such as claim forms, prescriptions, discharge summaries, hospital invoices, pharmacy invoices, diagnostic reports, and payment receipts.
+A claims reviewer gets a folder of documents per patient and has to answer: is everything there, is it the same patient everywhere, do the dates make sense, do the amounts add up, do the medicines on the bill match the prescription?
 
-Manual review can be slow and error-prone because reviewers need to check:
+- **Prompt templates as data.** `PROMPT_TEMPLATES` stores one versioned `responseFormat` per document type. `EXTRACT_DOCUMENT_DATA(stage, path, template_id)` wraps `AI_EXTRACT` with the active template, so changing a question is an `UPDATE`, not a code change.
+- **`LOAD_PATIENT_CLAIM_FOLDER(path)`** extracts every document in a patient folder into `PATIENT_CLAIMS`, `CLAIM_DOCUMENTS` and `DOCUMENT_EXTRACTIONS`.
+- **Validation procedures** (`03_claims_validations/`): required documents, patient identity consistency, treatment date consistency, financial reconciliation, and prescription vs pharmacy bill. `SP_Master_Validation` runs them all and sets a recommendation: `READY_FOR_APPROVAL`, `MEDICAL_REVIEW_REQUIRED`, `FINANCIAL_REVIEW_REQUIRED`, `MORE_INFORMATION_REQUIRED` or `MANUAL_REVIEW_REQUIRED`.
+- **Automation:** a stream on the stage plus a task call `PROCESS_NEW_CLAIMS()` whenever new files land.
+- **Claims Review Workbench** (Streamlit): upload documents, see extractions and validation results, and approve, reject or ask for more information. The final decision stays with a person.
 
-1. Are all required documents uploaded?
-2. Is the patient identity consistent across documents?
-3. Are admission and discharge dates valid?
-4. Does the claimed amount match invoice and receipt details?
-5. Do prescribed medicines match pharmacy bills?
-6. Are there missing, mismatched, or suspicious values?
-7. Should the claim be approved, rejected, or sent for more information?
-
-This project automates document extraction and validation while keeping the final claim decision with the claims reviewer.
-
----
+Source data: synthetic patients from [Synthea](https://synthetichealth.github.io/synthea/), turned into per-patient PDFs with [Generate_Patient_Claims_pdf_via_csvfiles](https://github.com/deept-agl/Generate_Patient_Claims_pdf_via_csvfiles).
 
 ## Architecture
 
-```text
-Claims Reviewer
-      │
-      ▼
-Streamlit Claims Review App
-      │
-      ▼
-Upload Claim Documents
-      │
-      ▼
-Snowflake Stage
-      │
-      ▼
-Cortex AI Document Extraction
-      │
-      ▼
-Extracted Claim Data
-      │
-      ▼
-Claims Validation Stored Procedures
-      │
-      ▼
-Validation Results
-      │
-      ▼
-Reviewer UI
-      │
-      ├── View claim summary
-      ├── View uploaded documents
-      ├── View extraction details
-      ├── View validation results
-      ├── Add reviewer comments
-      ├── Approve claim
-      └── Reject claim
+```mermaid
+flowchart TB
+    UP["Reviewer uploads a patient folder<br/>(Streamlit or Snowsight)"] --> ST[("CLAIM_DOCUMENT_STAGE<br/>directory table")]
+    ST --> SS[/"CLAIM_DOCUMENT_STAGE_STREAM"/]
+    SS --> T["Task PROCESS_NEW_CLAIMS_TASK<br/>WHEN stream has data"]
+    T --> L["LOAD_PATIENT_CLAIM_FOLDER"]
+    PT[("PROMPT_TEMPLATES<br/>per document type")] --> F["EXTRACT_DOCUMENT_DATA<br/>AI_EXTRACT"]
+    L --> F --> E[("PATIENT_CLAIMS · CLAIM_DOCUMENTS<br/>DOCUMENT_EXTRACTIONS")]
+    E --> V["SP_Master_Validation<br/>5 checks"]
+    V --> R[("CLAIM_VALIDATION_RESULTS<br/>+ recommendation")]
+    R --> APP["Claims Review Workbench<br/>approve · reject · more info"]
 ```
 
----
+## Prerequisites
 
-## Setup
+- A Snowflake account with `ACCOUNTADMIN` and Cortex `AI_EXTRACT` / `AI_PARSE_DOCUMENT` in your region (or cross-region inference on).
+- Patient claim PDFs, one folder per patient (for example `Gregorio366_Auer97_f5dcd418/claim_form.pdf`). Generate them with [Generate_Patient_Claims_pdf_via_csvfiles](https://github.com/deept-agl/Generate_Patient_Claims_pdf_via_csvfiles).
 
-### 1. Create Snowflake Infrastructure
+## Setup and run order
 
-Create the required Snowflake objects such as database, schema, warehouse, role, stage, and supporting objects.
-
-```sql
-00_setup/00_infra.sql
+```bash
+git clone https://github.com/deept-agl/Claims_Document_Intelligence_Snowflake.git
 ```
 
----
-
-### 2. Test Document Extraction
-
-Run the initial extraction test to validate that documents can be read and processed through Snowflake Cortex AI.
-
-```sql
-00_setup/01_test_extraction.sql
-```
-
----
-
-### 3. Create Prompt Templates
-
-Create reusable prompt templates for structured document extraction.
-
-```sql
-00_setup/02_prompt_template.sql
-```
-
----
-
-### 4. Create Extraction Function
-
-Create the extraction function that uses Cortex AI to extract values from uploaded documents.
-
-```sql
-00_setup/03_extraction_fn.sql
-```
-
----
-
-### 5. Create Extraction Tables
-
-Create tables to store patient claims, claim documents, extracted document data, and validation results.
-
-```sql
-02_store_extracted_data/00_extraction_tables.sql
-```
-
----
-
-### 6. Load Extracted Data
-
-Create the stored procedure to load extracted document values into Snowflake tables.
-
-```sql
-02_store_extracted_data/01_SP_load_extracted_data.sql
-```
-
----
-
-### 7. Create Claims Validation Procedures
-
-Create validation stored procedures for claim-level business checks.
-
-```sql
-03_claims_validations/SP_validate_required_documents.sql
-03_claims_validations/SP_validate_patient_identity_consistency.sql
-03_claims_validations/SP_validate_treatment_dates_consistency.sql
-03_claims_validations/SP_validate_financial_amt_recon.sql
-03_claims_validations/SP_validate_prescription_vs_pharmacy_bill.sql
-03_claims_validations/SP_Master_Validation.sql
-```
-
----
-
-### 8. Create Stream and Task Orchestration
-
-Create stream and task objects to process newly uploaded claim folders automatically.
-
-```sql
-04_orchestration/00_stream_and_tasks.sql
-```
-
----
-
-### 9. Run the Claims Review App
-
-Launch the Streamlit application for claims reviewers.
-
-```text
-CLAIMS_REVIEW_APP/
-```
-
-The app allows users to:
-
-- Upload claim documents
-- View patient claim details
-- Review uploaded document status
-- View extracted document information
-- View validation results
-- Add reviewer comments
-- Approve claims
-- Reject claims
-- Request more information
-
----
-
-## Validation Checks
-
-The validation engine performs claim-level checks such as:
-
-- Required document validation
-- Patient identity consistency
-- Treatment date consistency
-- Financial amount reconciliation
-- Prescription versus pharmacy invoice validation
-- Overall claim validation summary
-
----
-
-## Sample Validation Questions
-
-This project helps answer questions such as:
-
-```text
-Are all required documents uploaded for this claim?
-
-Does the patient name match across all documents?
-
-Is the discharge date available and valid?
-
-Does the claimed amount match the invoice and receipt amount?
-
-Are prescribed medicines present in the pharmacy bill?
-
-Should this claim be approved, rejected, or reviewed further?
-```
-
----
-
-## Data Stored in Snowflake
-
-The solution stores structured claim intelligence in Snowflake tables, including:
-
-- Patient claim details
-- Uploaded claim document metadata
-- Extracted document values
-- Validation results
-- Reviewer comments
-- Claim decisions
-
----
-
-## Reviewer Workflow
-
-```text
-1. Reviewer uploads claim documents from the Streamlit app.
-2. Documents are stored in a Snowflake stage.
-3. Cortex AI extracts key fields from each document.
-4. Extracted values are stored in Snowflake tables.
-5. Validation stored procedures run business checks.
-6. Validation results are displayed in the app.
-7. Reviewer checks issue details.
-8. Reviewer adds comments.
-9. Reviewer approves, rejects, or requests more information.
-```
-
----
-
-## Snowflake Features Used
-
-- Snowflake stages
-- Directory tables
-- Snowflake Cortex AI extraction
-- SQL stored procedures
-- Streams and tasks
-- Snowflake tables for extraction and validation logging
-- Streamlit in Snowflake
-- Role-Based Access Control
-
----
-
-## Repository Structure
-
-```text
-Claims_Document_Intelligence_Snowflake/
-│
-├── 00_setup/
-│   ├── .folder
-│   ├── 00_infra.sql
-│   ├── 01_test_extraction.sql
-│   ├── 02_prompt_template.sql
-│   └── 03_extraction_fn.sql
-│
-├── 02_store_extracted_data/
-│   ├── .folder
-│   ├── 00_extraction_tables.sql
-│   └── 01_SP_load_extracted_data.sql
-│
-├── 03_claims_validations/
-│   ├── .folder
-│   ├── SP_Master_Validation.sql
-│   ├── SP_validate_financial_amt_recon.sql
-│   ├── SP_validate_patient_identity_consistency.sql
-│   ├── SP_validate_prescription_vs_pharmacy_bill.sql
-│   ├── SP_validate_required_documents.sql
-│   └── SP_validate_treatment_dates_consistency.sql
-│
-├── 04_orchestration/
-│   ├── .folder
-│   └── 00_stream_and_tasks.sql
-│
-├── CLAIMS_REVIEW_APP/
-│   ├── .streamlit/
-│   ├── .folder
-│   ├── pyproject.toml
-│   ├── snowflake.yml
-│   └── streamlit_app.py
-│
-└── README.md
-```
-
----
-
-## Streamlit App Capabilities
-
-The claims review application provides a business-friendly interface for reviewers to:
-
-- Upload claim document folders
-- Track claim processing status
-- View extracted claim information
-- Review validation results by category
-- Identify failed, warning, and passed checks
-- Add review comments
-- Approve claims
-- Reject claims
-- Access document-level details for investigation
-
----
-
-## Example Claim Review Flow
-
-```text
-1. Upload documents for a patient claim.
-2. Snowflake extracts structured values from claim form, invoices, prescription, and reports.
-3. Validation procedures compare extracted values across documents.
-4. App displays validation results such as Passed, Failed, or Warning.
-5. Reviewer checks the issue details.
-6. Reviewer adds comments.
-7. Reviewer approves, rejects, or requests more information.
-```
-
----
-
-## Key Benefits
-
-- Faster claims processing
-- Reduced manual document review effort
-- Improved validation accuracy
-- Centralized claim and document intelligence
-- Clear audit trail of extraction and validation results
-- Business-friendly review experience through Streamlit
-- Governed processing inside Snowflake
-
----
+**Before you start:** in `00_setup/00_infra.sql`, replace `DEEPTIA` in `GRANT ROLE HEALTHCARE_CLAIMS_AI_ROLE TO USER DEEPTIA;` with your Snowflake user. The folder name `Gregorio366_Auer97_f5dcd418` in the test scripts is one sample patient; use one of your own.
+
+| # | File | What happens |
+|---|---|---|
+| 1 | `00_setup/00_infra.sql` | Database `HEALTHCARE_CLAIMS_AI_DB` (`CLAIMS`, `APP`), warehouse, role `HEALTHCARE_CLAIMS_AI_ROLE` with Cortex access, and `CLAIM_DOCUMENT_STAGE`. |
+| 2 | Upload | Put one or more patient folders into `CLAIM_DOCUMENT_STAGE` (Snowsight > Data > the stage > + Files, keep the folder path). |
+| 3 | `00_setup/01_test_extraction.sql` | Tries `AI_EXTRACT` and `AI_PARSE_DOCUMENT` on one claim form. |
+| 4 | `00_setup/02_prompt_template.sql` | Creates `PROMPT_TEMPLATES` and inserts a template for each document type. |
+| 5 | `00_setup/03_extraction_fn.sql` | Creates `EXTRACT_DOCUMENT_DATA`. |
+| 6 | `02_store_extracted_data/00_extraction_tables.sql` | Creates `PATIENT_CLAIMS`, `CLAIM_DOCUMENTS`, `DOCUMENT_EXTRACTIONS`, `CLAIM_VALIDATION_RESULTS`. |
+| 7 | `02_store_extracted_data/01_SP_load_extracted_data.sql` | Creates `LOAD_PATIENT_CLAIM_FOLDER` and loads the sample folder. |
+| 8 | `03_claims_validations/` | Run the 5 `SP_validate_*` files, then `SP_Master_Validation.sql`. |
+| 9 | `04_orchestration/00_stream_and_tasks.sql` | Creates the stage stream, `PROCESS_NEW_CLAIMS()` and the task, resumes it, and shows task history. |
+| 10 | `CLAIMS_REVIEW_APP/` | Create a Streamlit app in schema `APP` with `streamlit_app.py`, or `snow streamlit deploy` from that folder. |
+
+## Expected output
+
+- `DOCUMENT_EXTRACTIONS` holds one JSON extraction per document: policy number, diagnosis, dates, amounts, medicines and so on.
+- `CLAIM_VALIDATION_RESULTS` shows pass/fail per check, and each claim in `PATIENT_CLAIMS` gets a status like `READY_FOR_APPROVAL` or `FINANCIAL_REVIEW_REQUIRED`.
+- Upload a new patient folder and, within a minute or so, the task processes it without you running anything.
+- The workbench lists claims with their documents, extracted fields, failed checks, and Approve / Reject / Request info buttons.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Insufficient privileges` resuming the task | The `GRANT EXECUTE TASK ON ACCOUNT TO ROLE HEALTHCARE_CLAIMS_AI_ROLE;` line comes after the resume and needs `ACCOUNTADMIN`. Run it as `ACCOUNTADMIN` first, then resume. |
+| `AI_EXTRACT` unknown or unavailable | Enable cross-region inference: `ALTER ACCOUNT SET CORTEX_ENABLED_CROSS_REGION = 'ANY_REGION';` |
+| Stream stays empty after upload | The stage needs a directory table with `AUTO_REFRESH`. Run `ALTER STAGE CLAIM_DOCUMENT_STAGE REFRESH;` |
+| A document type isn't extracted | Its file name doesn't match what `LOAD_PATIENT_CLAIM_FOLDER` expects, or its template isn't `IS_ACTIVE`. |
 
 ## Cleanup
 
-Review and remove Snowflake objects manually when the project is no longer required.
+Delete the Streamlit app, suspend the task (`ALTER TASK HEALTHCARE_CLAIMS_AI_DB.CLAIMS.PROCESS_NEW_CLAIMS_TASK SUSPEND;`), then run `99_cleanup/cleanup.sql`. It drops both schemas, the warehouse, the role and the database.
 
-Before cleanup, confirm that the database, schema, stage, tables, procedures, streams, tasks, and Streamlit app are no longer needed.
+## What you'll learn
+
+- Cortex `AI_EXTRACT` and `AI_PARSE_DOCUMENT` on PDFs in a stage
+- Versioned prompt templates stored as data
+- Cross-document validation rules in Snowflake Scripting
+- Event-driven processing with a stream on a stage and a triggered task
+- A human-in-the-loop review app in Streamlit in Snowflake
+
+> Synthetic data only. Not for real medical or insurance decisions.
+## More from DeeptiBuilds
+
+I build real Snowflake, data engineering and Gen AI projects every week and share the code here.
+
+[![YouTube](https://img.shields.io/badge/YouTube-@DeeptiBuilds-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@DeeptiBuilds)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Deepti%20Agrawal-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/deeptiagrawal29)
+[![Medium](https://img.shields.io/badge/Medium-Articles-000000?style=for-the-badge&logo=medium&logoColor=white)](https://medium.com/@deepti.agl2912)
+
+If this helped, a ⭐ on the repo helps other people find it.
